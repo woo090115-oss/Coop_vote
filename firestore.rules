@@ -5,7 +5,7 @@ service cloud.firestore {
     // 관리자 = 아래 이메일로 로그인한 계정 (firebase-config.js의 ADMIN_EMAIL과 같게)
     function isAdmin() {
       return request.auth != null
-        && request.auth.token.email == 'ADMIN_EMAIL@example.com';
+        && request.auth.token.email == 'woo090115@gmail.com';
     }
     function isOwner(id) {
       return request.auth != null && request.auth.uid == id;

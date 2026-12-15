@@ -1,11 +1,10 @@
-// Firebase 콘솔 > 프로젝트 설정 > 내 앱(웹)에서 나오는 값으로 바꿔주세요.
-// 이 값은 공개돼도 괜찮아요. 실제 보호는 firestore.rules가 해요.
+// Firebase 콘솔의 웹 앱 설정값. 공개돼도 괜찮아요. 실제 보호는 firestore.rules가 해요.
 export const firebaseConfig = {
-  apiKey: "여기에_붙여넣기",
-  authDomain: "여기에_붙여넣기",
-  projectId: "여기에_붙여넣기",
-  appId: "여기에_붙여넣기",
+  apiKey: "AIzaSyCobOSseWgj-sRbFjtyfcwFN0gF24NXulM",
+  authDomain: "vote-3068d.firebaseapp.com",
+  projectId: "vote-3068d",
+  appId: "1:220539474993:web:f5270cb6981d169af33110",
 };
 
 // 관리자 계정 이메일. firestore.rules의 이메일과 같아야 해요.
-export const ADMIN_EMAIL = "ADMIN_EMAIL@example.com";
+export const ADMIN_EMAIL = "woo090115@gmail.com";
