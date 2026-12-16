@@ -1,7 +1,7 @@
 // Firebase와 주고받는 부분. 화면 코드(ui.js)는 여기 함수만 불러서 써요.
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
-  getFirestore, doc, collection, writeBatch, getDoc, getDocs, setDoc, updateDoc, deleteDoc,
+  getFirestore, doc, collection, writeBatch, getDoc, getDocs, setDoc, updateDoc, deleteDoc, query, where,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import {
   getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, onAuthStateChanged,
@@ -85,7 +85,10 @@ export async function addMembers(names) {
 /* ----- 후보 페이지 ----- */
 const byOrder = (a, b) => (a.order ?? 0) - (b.order ?? 0);
 const toList = (snap) => snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder);
-const EMPTY = { grade: "", slogan: "", intro: "", pledges: "", links: "" };
+// 새 후보 페이지의 처음 틀 (ui.js의 EMPTY_PAGE와 같음)
+const EMPTY = { slogan: "", theme: "plain", blocks: JSON.stringify([
+  { t: "h", text: "소개" }, { t: "p", text: "" }, { t: "list", title: "공약", items: [] },
+]) };
 
 // 투표 모드가 켜져 있을 때만 모두에게 읽혀요 (규칙이 막음)
 export async function getCandidates() {
@@ -96,11 +99,15 @@ export const getAllCandidates = getCandidates; // 관리자는 모드와 상관�
 // 후보자 본인: 내 계정 상태와 내 페이지
 export async function getMyCandidate() {
   const uid = auth.currentUser?.uid;
-  if (!uid) return { cand: null, banned: false };
-  const [a, c] = await Promise.all([getDoc(doc(db, "accounts", uid)), getDoc(doc(db, "candidates", uid))]);
+  if (!uid) return { cand: null, banned: false, note: "" };
+  const [a, c, n] = await Promise.all([
+    getDoc(doc(db, "accounts", uid)), getDoc(doc(db, "candidates", uid)),
+    getDoc(doc(db, "notes", uid)).catch(() => null),
+  ]);
   return {
     cand: c.exists() ? { id: c.id, ...c.data() } : null,
     banned: a.exists() && a.data().banned === true,
+    note: n && n.exists() ? n.data().text || "" : "",
   };
 }
 // 후보자 본인은 내용 칸만 고칠 수 있어요 (입후보 모드일 때만, 규칙이 막음)
@@ -151,3 +158,39 @@ export async function getAccounts() {
   return s.docs.map((d) => ({ uid: d.id, ...d.data() }));
 }
 export const banAccount = (uid, banned) => updateDoc(doc(db, "accounts", uid), { banned });
+
+/* ----- 관리자 → 후보자 수정 제안 (notes/{후보 uid}) ----- */
+export async function getNotes() {
+  const out = {};
+  (await getDocs(collection(db, "notes"))).forEach((d) => (out[d.id] = d.data()));
+  return out;
+}
+export const setNote = (uid, text) => setDoc(doc(db, "notes", uid), { text });
+export const deleteNote = (uid) => deleteDoc(doc(db, "notes", uid));
+
+/* ----- 후보 사진 (images/{자동id} = { owner: 후보 uid, data: 줄인 JPEG 글자 }) ----- */
+// Storage를 쓰지 않고 Firestore에 저장해요 (무료 요금제 그대로 쓰려고). 한 장 30만 글자 이하.
+export async function uploadImage(data) {
+  const ref = doc(collection(db, "images"));
+  await setDoc(ref, { owner: auth.currentUser.uid, data });
+  return ref.id;
+}
+export async function getImage(id) {
+  const s = await getDoc(doc(db, "images", id));
+  return s.exists() ? s.data().data : "";
+}
+async function imageIdsOf(uid) {
+  return (await getDocs(query(collection(db, "images"), where("owner", "==", uid)))).docs.map((d) => d.id);
+}
+// 내 페이지에서 빠진 사진 지우기
+export async function cleanupMyImages(keep) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const ids = await imageIdsOf(uid);
+  await Promise.all(ids.filter((i) => !keep.includes(i)).map((i) => deleteDoc(doc(db, "images", i))));
+}
+// 관리자가 후보를 지울 때 그 후보 사진도 지우기
+export async function deleteImagesOf(uid) {
+  const ids = await imageIdsOf(uid);
+  await Promise.all(ids.map((i) => deleteDoc(doc(db, "images", i))));
+}

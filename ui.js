@@ -10,7 +10,8 @@ if (api.isPreview) {
 }
 
 /* ---------- 후보 페이지 크기 제한 (firestore.rules의 숫자와 같아야 해요) ---------- */
-const LIM = { name: 20, grade: 10, slogan: 60, intro: 1500, pledges: 700, links: 1700, pledgeLines: 7, linkLines: 5, label: 30, url: 300 };
+const LIM = { img: 300000, maxImgs: 6, note: 1000, name: 20, slogan: 60, blocks: 8000, maxBlocks: 24, h: 40, p: 1000, q: 120, item: 100, items: 10, url: 400, cap: 60 };
+const THEMES = { plain: "기본", dark: "어두운 머리", line: "굵은 테두리", center: "가운데 정렬" };
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) =>
@@ -19,19 +20,28 @@ const norm = (n) => n.trim().replace(/\s+/g, "").replace(/\//g, "");
 const isHttp = (u) => /^https?:\/\/\S+$/i.test(u);
 const ERR_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/><rect x="11" y="6.5" width="2" height="7" fill="currentColor"/><rect x="11" y="16" width="2" height="2.4" fill="currentColor"/></svg>`;
 
-/* 공약: 줄바꿈으로 구분한 글 / 링크: "이름 | 주소" 줄 */
-const parsePledges = (s) => String(s || "").split("\n").map((x) => x.trim()).filter(Boolean);
-function parseLinks(s) {
-  return String(s || "").split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
-    const i = l.indexOf("|");
-    return i < 0 ? { label: "", url: l } : { label: l.slice(0, i).trim(), url: l.slice(i + 1).trim() };
-  });
-}
-const serializeLinks = (rows) => rows.map((r) => (r.label ? `${r.label} | ${r.url}` : r.url)).join("\n");
-// Canva 공유 링크 뒤의 추적용 꼬리표(?utm...)는 잘라서 짧게 저장
-function cleanUrl(u) {
-  const m = u.match(/^(https:\/\/(?:www\.)?canva\.com\/design\/[^/?#]+\/[^/?#]+\/(?:view|edit|watch))[?#].*$/i);
-  return m ? m[1] : u;
+// 새 후보 페이지에 처음 들어가는 틀 (빈 블록은 저장할 때 빠져요)
+const EMPTY_PAGE = { slogan: "", theme: "plain", blocks: JSON.stringify([
+  { t: "h", text: "소개" }, { t: "p", text: "" }, { t: "list", title: "공약", items: [] },
+]) };
+
+/* 블록: 후보 페이지 내용은 블록 목록을 JSON 글자로 저장해요 */
+const BT = {
+  h: "제목", p: "글", box: "강조 상자", q: "큰 글씨 한마디",
+  list: "공약 카드", img: "사진", hr: "구분선",
+};
+function parseBlocks(s) {
+  let a;
+  try { a = JSON.parse(s || "[]"); } catch (e) { return []; }
+  if (!Array.isArray(a)) return [];
+  return a.filter((b) => b && typeof b === "object" && b.t in BT).map((b) => ({
+    t: b.t,
+    text: typeof b.text === "string" ? b.text : "",
+    title: typeof b.title === "string" ? b.title : "",
+    items: Array.isArray(b.items) ? b.items.filter((x) => typeof x === "string") : [],
+    id: typeof b.id === "string" ? b.id : "",
+    cap: typeof b.cap === "string" ? b.cap : "",
+  }));
 }
 
 let user = null;
@@ -114,35 +124,80 @@ function tabs(cands, active) {
 const shell = (cands, active, body) => (main.innerHTML = titleCard() + tabs(cands, active) + body + foot());
 
 /* ---------- 후보 페이지 내용 ---------- */
-function canvaEmbed(url) {
-  const m = url.match(/^https:\/\/(?:www\.)?canva\.com\/design\/([^/?#]+)\/([^/?#]+)\//i);
-  return m ? `https://www.canva.com/design/${m[1]}/${m[2]}/view?embed` : null;
-}
-const isImage = (u) => /\.(png|jpe?g|gif|webp)(\?.*)?$/i.test(u);
 function hostOf(u) { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (e) { return ""; } }
+// **굵게** 만 지원. esc 먼저 하니까 태그는 못 넣어요.
+const fmt = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
 
-function renderLinks(linksStr) {
-  const ok = parseLinks(linksStr).filter((l) => isHttp(l.url));
-  if (!ok.length) return "";
-  return `<h3>자료</h3><div class="atts">${ok.map((l) => {
-    const label = l.label || hostOf(l.url);
-    const open = `<a class="att" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer"><span>${esc(label)}</span><span class="host">${esc(hostOf(l.url))} ↗</span></a>`;
-    if (isImage(l.url)) return `<figure class="figimg"><img src="${esc(l.url)}" alt="${esc(label)}" loading="lazy"><figcaption class="mute">${esc(label)}</figcaption></figure>`;
-    const emb = !api.isPreview && canvaEmbed(l.url);
-    if (emb) return `<div class="embed"><iframe src="${esc(emb)}" allowfullscreen loading="lazy" title="${esc(label)}"></iframe>${open}</div>`;
-    return open;
-  }).join("")}</div>`;
+/* 사진: 블록에는 사진 id만 있고, 실제 사진은 images 컬렉션에서 따로 불러와요 */
+const imgCache = new Map();
+const okImg = (d) => typeof d === "string" && /^data:image\/(jpeg|png|webp);base64,/.test(d);
+async function hydrateImages(root) {
+  for (const el of root.querySelectorAll("img[data-img]:not([src])")) {
+    const id = el.dataset.img;
+    let d = imgCache.get(id);
+    if (d === undefined) {
+      d = api.getImage(id).catch(() => "");
+      imgCache.set(id, d);
+    }
+    d = await d;
+    imgCache.set(id, d);
+    if (okImg(d)) el.src = d;
+    else el.closest("figure")?.classList.add("noimg");
+  }
+}
+// 화면이 바뀔 때마다 사진 자리를 채워요
+let hyd = 0;
+new MutationObserver(() => { cancelAnimationFrame(hyd); hyd = requestAnimationFrame(() => hydrateImages(document)); })
+  .observe(document.getElementById("main"), { childList: true, subtree: true });
+
+// 고른 사진을 줄여서 JPEG 글자(data URL)로 바꿔요. LIM.img 글자 안으로 맞춰요.
+async function fileToDataUrl(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    let max = 1280, q = 0.82;
+    for (let k = 0; k < 7; k++) {
+      const sc = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+      const cv = document.createElement("canvas");
+      cv.width = Math.max(1, Math.round(img.naturalWidth * sc));
+      cv.height = Math.max(1, Math.round(img.naturalHeight * sc));
+      const g = cv.getContext("2d");
+      g.fillStyle = "#fff"; g.fillRect(0, 0, cv.width, cv.height);
+      g.drawImage(img, 0, 0, cv.width, cv.height);
+      const out = cv.toDataURL("image/jpeg", q);
+      if (out.length <= LIM.img) return out;
+      max = Math.round(max * 0.8); q = Math.max(0.5, q - 0.08);
+    }
+    throw new Error("too-big");
+  } finally { URL.revokeObjectURL(url); }
+}
+
+function renderBlock(b) {
+  switch (b.t) {
+    case "h": return b.text ? `<h3 class="bh">${fmt(b.text)}</h3>` : "";
+    case "p": return b.text ? `<p class="bp">${fmt(b.text)}</p>` : "";
+    case "box": return b.text ? `<div class="bbox">${fmt(b.text)}</div>` : "";
+    case "q": return b.text ? `<p class="bq">${fmt(b.text)}</p>` : "";
+    case "hr": return `<hr class="bhr">`;
+    case "list": {
+      const it = b.items.filter((x) => x.trim());
+      if (!it.length) return "";
+      return `<div class="blist">${b.title ? `<h3 class="bh">${fmt(b.title)}</h3>` : ""}<ol>${it.map((x) => `<li><span>${fmt(x)}</span></li>`).join("")}</ol></div>`;
+    }
+    case "img":
+      if (!b.id) return "";
+      return `<figure class="figimg"><img data-img="${esc(b.id)}" alt="${esc(b.cap || "사진")}">${b.cap ? `<figcaption class="mute">${esc(b.cap)}</figcaption>` : ""}</figure>`;
+  }
+  return "";
 }
 
 function candidateArticle(c, voteLink) {
-  const pl = parsePledges(c.pledges);
-  return `<article class="card cand">
-    <h2>${esc(c.name)}${c.grade ? `<span class="grade">${esc(c.grade)}</span>` : ""}</h2>
-    ${c.slogan ? `<p class="slogan">${esc(c.slogan)}</p>` : ""}
-    ${c.intro ? `<h3>소개</h3><p class="body">${esc(c.intro)}</p>` : ""}
-    ${pl.length ? `<h3>공약</h3><ul>${pl.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}
-    ${renderLinks(c.links)}
-    ${voteLink ? `<p style="margin:18px 0 0"><a href="#vote">투표하러 가기 →</a></p>` : ""}
+  const theme = c.theme in THEMES ? c.theme : "plain";
+  const body = parseBlocks(c.blocks).map(renderBlock).join("");
+  return `<article class="card cand th-${theme}">
+    <header class="ch"><h2>${esc(c.name)}</h2>${c.slogan ? `<p class="slogan">${esc(c.slogan)}</p>` : ""}</header>
+    <div class="blocks">${body || `<p class="mute">아직 내용이 없어요.</p>`}</div>
+    ${voteLink ? `<p style="margin:22px 0 0"><a href="#vote">투표하러 가기 →</a></p>` : ""}
   </article>`;
 }
 const viewCandidate = (cands, id) => shell(cands, id, candidateArticle(cands.find((x) => x.id === id), true));
@@ -216,24 +271,69 @@ function bindForm(cands) {
 }
 
 /* ---------- 후보 편집 폼 (후보자 본인과 관리자가 같이 씀) ---------- */
-const linkRow = (l = { label: "", url: "" }) => `<div class="linkrow">
-  <input class="line wide" data-f="llabel" maxlength="${LIM.label}" placeholder="이름 (예: Canva 발표자료)" value="${esc(l.label)}" aria-label="링크 이름">
-  <input class="line wide" data-f="lurl" maxlength="${LIM.url}" placeholder="https://..." value="${esc(l.url)}" inputmode="url" aria-label="링크 주소">
-  <button type="button" class="plain" data-act="rmlink">삭제</button>
-</div>`;
+function blockEd(b) {
+  const inp = (k, max, ph, v) => `<input class="line wide" data-k="${k}" maxlength="${max}" placeholder="${esc(ph)}" value="${esc(v)}">`;
+  const ta = (k, max, ph, v) => `<textarea class="line" data-k="${k}" maxlength="${max}" placeholder="${esc(ph)}">${esc(v)}</textarea>`;
+  let f = "";
+  if (b.t === "h") f = inp("text", LIM.h, "제목 (예: 왜 출마했나요)", b.text);
+  else if (b.t === "p") f = ta("text", LIM.p, "하고 싶은 말 (줄바꿈이 그대로 보여요)", b.text);
+  else if (b.t === "box") f = ta("text", LIM.p, "눈에 띄게 보여줄 내용", b.text);
+  else if (b.t === "q") f = ta("text", LIM.q, "크게 보여줄 한마디", b.text);
+  else if (b.t === "list") f = inp("title", LIM.h, "제목 (예: 공약)", b.title) +
+    ta("items", LIM.items * (LIM.item + 1), `한 줄에 하나씩, 최대 ${LIM.items}개 (한 줄 ${LIM.item}자)`, b.items.join("\n"));
+  else if (b.t === "img") f = `<input type="hidden" data-k="id" value="${esc(b.id)}">
+    <div class="imgpick">${b.id ? `<img data-img="${esc(b.id)}" alt="">` : `<span class="mute">아직 사진이 없어요</span>`}</div>
+    <label class="plain sm filebtn">사진 고르기<input type="file" accept="image/*" data-file hidden></label>
+    <span class="mute imgst" style="font-size:12px"></span>` + inp("cap", LIM.cap, "설명 (선택)", b.cap);
+  else if (b.t === "hr") f = `<p class="mute" style="margin:0;font-size:12px">여기에 가로줄이 들어가요.</p>`;
+  return `<div class="blk" data-t="${b.t}">
+    <div class="between"><b class="btl">${esc(BT[b.t])}</b><span class="grp">
+      <button type="button" class="plain sm" data-act="bup" aria-label="위로">▲</button><button type="button" class="plain sm" data-act="bdown" aria-label="아래로">▼</button><button type="button" class="plain sm" data-act="brm">삭제</button></span></div>
+    ${f}</div>`;
+}
 
 function formFields(c) {
   const cnt = (f, max) => `<span class="cnt" data-for="${f}">0/${max}</span>`;
+  const theme = c.theme in THEMES ? c.theme : "plain";
   return `
     <label class="fld"><span class="fl">이름 * ${cnt("name", LIM.name)}</span><input class="line wide" data-f="name" maxlength="${LIM.name}" value="${esc(c.name)}" placeholder="탭에 표시될 이름"></label>
-    <label class="fld"><span class="fl">학년 ${cnt("grade", LIM.grade)}</span><input class="line wide" data-f="grade" maxlength="${LIM.grade}" value="${esc(c.grade)}" placeholder="예: 2학년"></label>
-    <label class="fld"><span class="fl">포부 (한 줄) ${cnt("slogan", LIM.slogan)}</span><input class="line wide" data-f="slogan" maxlength="${LIM.slogan}" value="${esc(c.slogan)}"></label>
-    <label class="fld"><span class="fl">소개글 ${cnt("intro", LIM.intro)}</span><textarea class="line" data-f="intro" maxlength="${LIM.intro}" placeholder="자기소개, 하고 싶은 말 등 (줄바꿈이 그대로 보여요)">${esc(c.intro)}</textarea></label>
-    <label class="fld"><span class="fl">공약 (한 줄에 하나, 최대 ${LIM.pledgeLines}줄) ${cnt("pledges", LIM.pledges)}</span><textarea class="line" data-f="pledges" maxlength="${LIM.pledges}">${esc(parsePledges(c.pledges).join("\n"))}</textarea></label>
-    <div class="fld"><span class="fl">자료 링크 (최대 ${LIM.linkLines}개) · Canva, 구글 슬라이드·드라이브, PDF, 이미지 주소</span>
-      <div class="links">${parseLinks(c.links).map(linkRow).join("")}</div>
-      <div><button type="button" class="plain" data-act="addlink">+ 링크 추가</button></div>
+    <label class="fld"><span class="fl">포부 (한 줄, 이름 아래에 보여요) ${cnt("slogan", LIM.slogan)}</span><input class="line wide" data-f="slogan" maxlength="${LIM.slogan}" value="${esc(c.slogan)}"></label>
+    <label class="fld"><span class="fl">머리 모양</span><select class="line wide" data-f="theme">${Object.entries(THEMES)
+      .map(([k, v]) => `<option value="${k}" ${k === theme ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+    <div class="fld"><span class="fl">내용 블록 (최대 ${LIM.maxBlocks}개) <span class="cnt" data-blkcnt>0/${LIM.blocks}</span></span>
+      <div class="blks">${parseBlocks(c.blocks).map(blockEd).join("")}</div>
+      <div class="addrow"><span class="mute" style="font-size:12px;width:100%">+ 블록 추가</span>${Object.entries(BT)
+        .map(([k, v]) => `<button type="button" class="plain sm" data-add="${k}">${esc(v.replace(/ \(.*\)/, ""))}</button>`).join("")}</div>
+      <p class="mute" style="margin:0;font-size:12px">글 안에서 **이렇게** 감싸면 굵게 보여요. ▲▼로 순서를 바꿔요. 사진은 ${LIM.maxImgs}장까지, 올리면 자동으로 작게 줄여요.</p>
     </div>`;
+}
+
+// 편집 칸에서 블록 목록 만들기. 빈 블록은 빼요.
+function collectBlocks(card) {
+  const out = [];
+  for (const el of card.querySelectorAll(".blk")) {
+    const t = el.dataset.t;
+    const v = (k) => (el.querySelector(`[data-k="${k}"]`)?.value || "").trim();
+    if (t === "hr") { out.push({ t }); continue; }
+    if (t === "list") {
+      const items = v("items").split("\n").map((x) => x.trim()).filter(Boolean);
+      if (items.length > LIM.items) return { error: `공약 카드는 ${LIM.items}줄까지 쓸 수 있어요.` };
+      if (items.some((x) => x.length > LIM.item)) return { error: `공약 카드 한 줄은 ${LIM.item}자까지예요.` };
+      if (items.length || v("title")) out.push({ t, title: v("title"), items });
+      continue;
+    }
+    if (t === "img") {
+      if (el.dataset.loading) return { error: "사진을 올리는 중이에요. 잠시만 기다려 주세요." };
+      if (v("id")) out.push({ t, id: v("id"), cap: v("cap") });
+      continue;
+    }
+    if (v("text")) out.push({ t, text: v("text") });
+  }
+  if (out.filter((x) => x.t === "img").length > LIM.maxImgs) return { error: `사진은 ${LIM.maxImgs}장까지 넣을 수 있어요.` };
+  if (out.length > LIM.maxBlocks) return { error: `블록은 ${LIM.maxBlocks}개까지 넣을 수 있어요.` };
+  const blocks = JSON.stringify(out);
+  if (blocks.length > LIM.blocks) return { error: `내용이 너무 길어요 (${blocks.length}/${LIM.blocks}). 글을 조금 줄여 주세요.` };
+  return { blocks };
 }
 
 function bindCounters(card) {
@@ -241,48 +341,51 @@ function bindCounters(card) {
     const c = card.querySelector(`.cnt[data-for="${el.dataset.f}"]`);
     if (c) c.textContent = `${el.value.length}/${el.getAttribute("maxlength")}`;
   };
-  card.querySelectorAll("[data-f][maxlength]").forEach((el) => {
-    if (el.dataset.f === "llabel" || el.dataset.f === "lurl") return;
-    upd(el);
-    el.addEventListener("input", () => upd(el));
-  });
+  card.querySelectorAll("[data-f][maxlength]").forEach((el) => { upd(el); el.addEventListener("input", () => upd(el)); });
+  const bc = card.querySelector("[data-blkcnt]");
+  if (!bc) return;
+  const updB = () => {
+    const r = collectBlocks(card);
+    const n = r.blocks ? r.blocks.length : null;
+    bc.textContent = n == null ? "확인 필요" : `${n}/${LIM.blocks}`;
+    bc.classList.toggle("over", n == null || n > LIM.blocks);
+  };
+  updB();
+  card.addEventListener("input", updB);
+  card.addEventListener("click", () => setTimeout(updB));
 }
 
 function collectForm(card) {
   const v = (f) => card.querySelector(`[data-f="${f}"]`).value;
   const name = v("name").trim();
   if (!name) return { error: "이름을 입력해 주세요." };
-  const pl = parsePledges(v("pledges"));
-  if (pl.length > LIM.pledgeLines) return { error: `공약은 ${LIM.pledgeLines}줄까지 쓸 수 있어요.` };
-  const rows = [];
-  for (const row of card.querySelectorAll(".linkrow")) {
-    const label = row.querySelector('[data-f="llabel"]').value.trim().replace(/\|/g, "/");
-    const url = cleanUrl(row.querySelector('[data-f="lurl"]').value.trim());
-    if (!label && !url) continue;
-    if (!isHttp(url)) return { error: "링크 주소는 http:// 또는 https://로 시작해야 해요." };
-    rows.push({ label, url });
-  }
-  if (rows.length > LIM.linkLines) return { error: `링크는 ${LIM.linkLines}개까지 넣을 수 있어요.` };
-  const data = {
-    name, grade: v("grade").trim(), slogan: v("slogan").trim(), intro: v("intro").trim(),
-    pledges: pl.join("\n"), links: serializeLinks(rows),
-  };
-  if (data.links.length > LIM.links) return { error: "링크가 너무 길어요. 이름이나 주소를 줄여 주세요." };
-  if (data.pledges.length > LIM.pledges) return { error: "공약이 너무 길어요." };
-  return { data };
+  const r = collectBlocks(card);
+  if (r.error) return r;
+  const theme = v("theme") in THEMES ? v("theme") : "plain";
+  return { data: { name, slogan: v("slogan").trim(), theme, blocks: r.blocks } };
 }
 
-// 링크 추가/삭제 버튼. 처리했으면 true
-function handleLinkButtons(card, e, say) {
-  const act = e.target.dataset?.act;
-  if (act === "addlink") {
-    if (card.querySelectorAll(".linkrow").length >= LIM.linkLines) { say(`링크는 ${LIM.linkLines}개까지 넣을 수 있어요.`); return true; }
-    card.querySelector(".links").insertAdjacentHTML("beforeend", linkRow());
-    card.querySelector(".links .linkrow:last-child [data-f=llabel]").focus();
+// 블록 추가/이동/삭제 버튼. 처리했으면 true
+function handleBlockButtons(card, e, say) {
+  const btn = e.target.closest("button");
+  if (!btn || !card.contains(btn)) return false;
+  const list = card.querySelector(".blks");
+  if (btn.dataset.add) {
+    if (list.children.length >= LIM.maxBlocks) { say(`블록은 ${LIM.maxBlocks}개까지 넣을 수 있어요.`); return true; }
+    if (btn.dataset.add === "img" && list.querySelectorAll('.blk[data-t="img"]').length >= LIM.maxImgs) { say(`사진은 ${LIM.maxImgs}장까지 넣을 수 있어요.`); return true; }
+    list.insertAdjacentHTML("beforeend", blockEd({ t: btn.dataset.add, text: "", title: "", items: [], id: "", cap: "" }));
+    const last = list.lastElementChild;
+    last.scrollIntoView({ behavior: "smooth", block: "center" });
+    last.querySelector("input,textarea")?.focus({ preventScroll: true });
     return true;
   }
-  if (act === "rmlink") { e.target.closest(".linkrow").remove(); return true; }
-  return false;
+  const act = btn.dataset.act;
+  const blk = btn.closest(".blk");
+  if (!blk) return false;
+  if (act === "bup" && blk.previousElementSibling) { list.insertBefore(blk, blk.previousElementSibling); return true; }
+  if (act === "bdown" && blk.nextElementSibling) { list.insertBefore(blk.nextElementSibling, blk); return true; }
+  if (act === "brm") { blk.remove(); return true; }
+  return act === "bup" || act === "bdown";
 }
 
 /* ---------- 입후보자 링크 (#join): 회원가입 / 로그인 / 내 페이지 꾸미기 ---------- */
@@ -394,17 +497,19 @@ async function viewMe(modes) {
   }
 
   const c = r.cand;
+  const noteBox = r.note ? `<section class="card note"><b>이사진의 수정 제안</b><p class="bp" style="margin:6px 0 0">${esc(r.note)}</p></section>` : "";
   if (!modes.registration) {
-    main.innerHTML = head(`<div class="msg" style="margin-top:12px">입후보 접수가 끝나서 더 고칠 수 없어요. 고칠 게 있으면 이사진에게 말해 주세요.</div>`) + candidateArticle(c, false);
+    main.innerHTML = head(`<div class="msg" style="margin-top:12px">입후보 접수가 끝나서 더 고칠 수 없어요. 고칠 게 있으면 이사진에게 말해 주세요.</div>`) + noteBox + candidateArticle(c, false);
     return bindExit();
   }
 
-  main.innerHTML = head(`<p class="mute" style="margin:8px 0 0">여기서는 내 페이지만 보여요. 다른 후보의 페이지는 투표 모드가 켜지기 전까지 볼 수 없어요. 글자 수 제한이 있어요.</p>`) + `
+  main.innerHTML = head(`<p class="mute" style="margin:8px 0 0">여기서는 내 페이지만 보여요. 다른 후보의 페이지는 투표 모드가 켜지기 전까지 볼 수 없어요. 아래 블록을 골라 쌓아서 꾸며요. 고칠 때마다 맨 아래 미리보기가 바로 바뀌고, <b>저장</b>을 눌러야 반영돼요.</p>`) + noteBox + `
     <section class="card stack ed" id="medit">
       ${formFields(c)}
       <div class="msgbox" role="status"></div>
-      <div class="actions"><div class="grp"><button type="button" class="primary" data-act="save">저장</button><button type="button" class="plain" data-act="preview">미리보기</button></div></div>
+      <div class="actions"><div class="grp"><button type="button" class="primary" data-act="save">저장</button><button type="button" class="plain" data-act="topv">미리보기로 이동 ↓</button></div></div>
     </section>
+    <p class="mute" style="margin:4px 2px 0">조합원에게 이렇게 보여요 (저장 전 미리보기)</p>
     <div id="mpv"></div>`;
   bindExit();
 
@@ -412,19 +517,57 @@ async function viewMe(modes) {
   bindCounters(card);
   const msg = card.querySelector(".msgbox");
   const say = (t, dark) => (msg.innerHTML = t ? `<div class="msg${dark ? " dark" : ""}">${esc(t)}</div>` : "");
+  const pv = document.getElementById("mpv");
+  let tmr = 0;
+  const refresh = () => {
+    clearTimeout(tmr);
+    tmr = setTimeout(() => {
+      const r = collectForm(card);
+      if (r.data) pv.innerHTML = candidateArticle(r.data, false);
+    }, 250);
+  };
+  refresh();
+  card.addEventListener("input", refresh);
+  card.addEventListener("change", refresh);
+  card.addEventListener("change", async (e) => {
+    const fi = e.target.closest("input[data-file]");
+    if (!fi || !fi.files[0]) return;
+    const blk = fi.closest(".blk");
+    const st = blk.querySelector(".imgst");
+    const file = fi.files[0];
+    fi.value = "";
+    if (!/^image\//.test(file.type)) { st.textContent = "사진 파일만 올릴 수 있어요."; return; }
+    blk.dataset.loading = "1";
+    st.textContent = "줄이는 중...";
+    try {
+      const data = await fileToDataUrl(file);
+      st.textContent = "올리는 중...";
+      const id = await api.uploadImage(data);
+      imgCache.set(id, data);
+      blk.querySelector('[data-k="id"]').value = id;
+      blk.querySelector(".imgpick").innerHTML = `<img data-img="${esc(id)}" alt="">`;
+      st.textContent = "올렸어요. 저장을 눌러야 페이지에 반영돼요.";
+    } catch (err) {
+      st.textContent = err?.message === "too-big" ? "사진이 너무 커요. 다른 사진으로 해 주세요." : "올리지 못했어요. 입후보 접수가 끝났거나 로그인이 풀렸을 수 있어요.";
+    }
+    delete blk.dataset.loading;
+    refresh();
+  });
   card.addEventListener("click", async (e) => {
-    if (handleLinkButtons(card, e, say)) return;
+    if (handleBlockButtons(card, e, say)) return refresh();
     const act = e.target.dataset?.act;
-    if (act !== "save" && act !== "preview") return;
+    if (act === "topv") return pv.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (act !== "save") return;
     const res = collectForm(card);
     if (res.error) return say(res.error);
-    if (act === "preview") {
-      say("");
-      document.getElementById("mpv").innerHTML = `<p class="mute" style="margin:0 2px 8px">조합원에게 이렇게 보여요 (저장 전 미리보기)</p>` + candidateArticle(res.data, false);
-      return;
-    }
     e.target.disabled = true;
-    try { await api.updateMyCandidate(c.id, res.data); say("저장했어요.", true); }
+    try {
+      await api.updateMyCandidate(c.id, res.data);
+      say("저장했어요.", true);
+      // 페이지에서 빠진 사진은 지워서 정리
+      const keep = parseBlocks(res.data.blocks).filter((b) => b.t === "img").map((b) => b.id);
+      api.cleanupMyImages(keep).catch(() => {});
+    }
     catch (err) { say("저장하지 못했어요. 글자 수 제한을 넘었거나, 입후보 접수가 끝났거나, 로그인이 풀렸을 수 있어요."); }
     e.target.disabled = false;
   });
@@ -496,15 +639,18 @@ function adminShell(body) {
 
 async function renderAdmin() {
   main.innerHTML = `<section class="card"><p class="mute" style="margin:0">불러오는 중...</p></section>`;
-  let d, all, accounts;
-  try { [d, all, accounts] = await Promise.all([api.loadAdmin(), api.getAllCandidates(), api.getAccounts()]); }
+  let d, all, accounts, notes = {};
+  try {
+    [d, all, accounts] = await Promise.all([api.loadAdmin(), api.getAllCandidates(), api.getAccounts()]);
+    if (adminTab === "cands") notes = await api.getNotes();
+  }
   catch (e) {
     main.innerHTML = `<section class="card stack"><div class="msg">데이터를 읽지 못했어요. 관리자 계정이 아니거나 규칙 설정이 안 됐을 수 있어요.</div>
       <div><button class="plain" id="alogout">나가기</button></div></section>`;
     document.getElementById("alogout").onclick = exitAdmin;
     return;
   }
-  if (adminTab === "cands") adminCands(d, all, accounts);
+  if (adminTab === "cands") adminCands(d, all, accounts, notes);
   else if (adminTab === "members") adminMembers(d);
   else adminStatus(d, all, accounts);
 }
@@ -550,7 +696,7 @@ function adminStatus(d, cands, accounts) {
       ${cands.length ? cands.map((c) => {
         const n = counts[c.id], p = total ? Math.round((n / total) * 100) : 0;
         return `<div class="bar-row"><div class="top"><span>${esc(c.name)}</span><span>${n}표 (${p}%)</span></div><div class="bar-bg"><div class="bar" style="width:${p}%"></div></div></div>`;
-      }).join("") : `<p class="mute" style="margin:12px 0 0">등록된 후보가 없어요. 입후보 모드를 켜거나 후보·계정 관리에서 추가해 주세요.</p>`}
+      }).join("") : `<p class="mute" style="margin:12px 0 0">등록된 후보가 없어요. 입후보 모드를 켜고 링크를 보내 주세요.</p>`}
     </section>
     <section class="card">
       <h2 class="plainh" style="font-size:16px;margin-bottom:6px">아직 투표 안 한 조합원 (${notVoted.length}명)</h2>
@@ -593,26 +739,29 @@ function adminStatus(d, cands, accounts) {
   };
 }
 
-/* --- 관리자: 후보와 계정 관리 --- */
-const strip = (c) => { const { id, ...rest } = c; return rest; };
-
-function editorCard(c, i, n, votes, acc) {
-  return `<section class="card stack ed" data-id="${esc(c.id)}">
-    <div class="between"><h2 class="plainh" style="font-size:16px">${esc(c.name || "이름 없음")}</h2><span class="mute">현재 ${votes}표</span></div>
-    <p class="mute" style="margin:0">${acc ? `가입 아이디: <b>${esc(acc.loginId)}</b>${acc.banned ? " (차단됨)" : ""}` : "관리자가 만든 후보 (가입 계정 없음)"}</p>
-    ${formFields(c)}
-    <div class="msgbox" role="status"></div>
-    <div class="actions">
-      <div class="grp"><button type="button" class="primary" data-act="save">저장</button>
-        <button type="button" class="plain" data-act="up" ${i === 0 ? "disabled" : ""} aria-label="앞으로">▲</button>
-        <button type="button" class="plain" data-act="down" ${i === n - 1 ? "disabled" : ""} aria-label="뒤로">▼</button></div>
-      <div class="grp"><button type="button" class="link" data-act="del">탭 삭제</button>
-        ${acc ? `<button type="button" class="link" data-act="delacc">계정까지 삭제</button>` : ""}</div>
-    </div>
-  </section>`;
+/* --- 관리자: 후보와 계정 관리 (내용은 못 고치고, 수정 제안만 보내요) --- */
+function adminCandBlock(c, i, n, votes, acc, note) {
+  return `<div class="stack acand" data-id="${esc(c.id)}" style="gap:8px">
+    <div class="between adm-bar"><span><b>${i + 1}. ${esc(c.name || "이름 없음")}</b> <span class="mute">${acc ? `아이디 ${esc(acc.loginId)}${acc.banned ? " · 차단됨" : ""}` : "가입 계정 없음"} · 현재 ${votes}표</span></span></div>
+    ${candidateArticle(c, false)}
+    <section class="card stack">
+      <label class="fld"><span class="fl">수정 제안 (후보자가 편집할 때 맨 위에 보여요) <span class="cnt" data-for="note">0/${LIM.note}</span></span>
+        <textarea class="line" data-f="note" maxlength="${LIM.note}" placeholder="예: 공약 2번에 구체적인 시기를 넣어 주세요.">${esc(note?.text || "")}</textarea></label>
+      ${note?.text ? `<p class="mute" style="margin:0">지금 보낸 제안이 있어요. 고쳐서 다시 보내면 바뀌어요.</p>` : ""}
+      <div class="msgbox" role="status"></div>
+      <div class="actions">
+        <div class="grp"><button type="button" class="primary" data-act="note">제안 보내기</button>
+          ${note?.text ? `<button type="button" class="plain" data-act="unnote">제안 지우기</button>` : ""}</div>
+        <div class="grp"><button type="button" class="plain sm" data-act="up" ${i === 0 ? "disabled" : ""} aria-label="탭 앞으로">▲</button>
+          <button type="button" class="plain sm" data-act="down" ${i === n - 1 ? "disabled" : ""} aria-label="탭 뒤로">▼</button>
+          <button type="button" class="link" data-act="del">탭 삭제</button>
+          ${acc ? `<button type="button" class="link" data-act="delacc">계정까지 삭제</button>` : ""}</div>
+      </div>
+    </section>
+  </div>`;
 }
 
-function adminCands(d, cands, accounts) {
+function adminCands(d, cands, accounts, notes) {
   const votes = {};
   d.ballots.forEach((id) => (votes[id] = (votes[id] || 0) + 1));
   const accOf = {};
@@ -620,12 +769,12 @@ function adminCands(d, cands, accounts) {
 
   adminShell(`
     <section class="card">
-      <div class="between"><h2 class="plainh" style="font-size:16px">후보 탭 (${cands.length})</h2><button class="primary" id="cadd">+ 후보 추가</button></div>
-      <p class="mute" style="margin:8px 0 0">입후보자가 가입하면 여기에 자동으로 나타나요. 내용은 관리자도 고칠 수 있고, 탭 순서는 ▲▼로 바꿔요. 입후보 모드가 꺼져 있어도 관리자는 항상 볼 수 있어요.</p>
+      <h2 class="plainh" style="font-size:16px">후보 탭 (${cands.length})</h2>
+      <p class="mute" style="margin:8px 0 0">조합원이 투표할 때 보는 모습 그대로예요. 내용은 후보자 본인만 고칠 수 있고, 관리자는 <b>수정 제안</b>을 보내요. 탭 순서는 ▲▼로 바꿔요.</p>
       <div id="cmsg" role="status"></div>
     </section>
-    ${cands.map((c, i) => editorCard(c, i, cands.length, votes[c.id] || 0, accOf[c.id])).join("") ||
-      `<section class="card"><p class="mute" style="margin:0">아직 후보가 없어요.</p></section>`}
+    ${cands.map((c, i) => adminCandBlock(c, i, cands.length, votes[c.id] || 0, accOf[c.id], notes[c.id])).join("") ||
+      `<section class="card"><p class="mute" style="margin:0">아직 후보가 없어요. 입후보 모드를 켜고 링크를 보내 주세요.</p></section>`}
     <section class="card stack">
       <h2 class="plainh" style="font-size:16px">가입 계정 (${accounts.length})</h2>
       <p class="mute" style="margin:0">차단하면 그 계정은 더 이상 페이지를 만들거나 고칠 수 없어요. 탭이 없는 계정도 여기서 정리할 수 있어요.</p>
@@ -638,16 +787,6 @@ function adminCands(d, cands, accounts) {
 
   const topMsg = (t) => (document.getElementById("cmsg").innerHTML = `<div class="msg" style="margin-top:10px">${esc(t)}</div>`);
 
-  document.getElementById("cadd").onclick = async () => {
-    const order = cands.reduce((m, c) => Math.max(m, c.order ?? 0), 0) + 10;
-    try {
-      await api.saveCandidate(null, { name: "새 후보", grade: "", slogan: "", intro: "", pledges: "", links: "", order });
-      await renderAdmin();
-      const eds = main.querySelectorAll(".ed");
-      if (eds.length) eds[eds.length - 1].scrollIntoView({ behavior: "smooth", block: "start" });
-    } catch (e) { topMsg("추가하지 못했어요. 규칙에 후보 컬렉션이 들어갔는지 확인해 주세요."); }
-  };
-
   main.querySelectorAll(".acc").forEach((row) => row.querySelector("[data-ban]").addEventListener("click", async (e) => {
     const ban = e.target.dataset.ban === "1";
     if (ban && !(await confirmDialog("이 계정을 차단할까요?<br><span class=\"mute\">탭은 그대로 두고, 이 계정은 더 이상 고칠 수 없어요.</span>", "차단"))) return;
@@ -655,30 +794,27 @@ function adminCands(d, cands, accounts) {
     catch (err) { topMsg("바꾸지 못했어요."); }
   }));
 
-  main.querySelectorAll(".ed").forEach((card) => {
-    const id = card.dataset.id;
+  main.querySelectorAll(".acand").forEach((box) => {
+    const id = box.dataset.id;
     const idx = cands.findIndex((c) => c.id === id);
-    const msg = card.querySelector(".msgbox");
+    const msg = box.querySelector(".msgbox");
     const say = (t, dark) => (msg.innerHTML = t ? `<div class="msg${dark ? " dark" : ""}">${esc(t)}</div>` : "");
-    bindCounters(card);
+    bindCounters(box);
 
-    card.addEventListener("click", async (e) => {
-      if (handleLinkButtons(card, e, say)) return;
-      const act = e.target.dataset?.act;
-      if (!act) return;
+    box.addEventListener("click", async (e) => {
+      const btn = e.target.closest("button[data-act]");
+      if (!btn) return;
+      const act = btn.dataset.act;
 
-      if (act === "save") {
-        const r = collectForm(card);
-        if (r.error) return say(r.error);
-        const data = { ...strip(cands[idx]), ...r.data };
-        e.target.disabled = true;
-        try {
-          await api.saveCandidate(id, data);
-          cands[idx] = { id, ...data };
-          card.querySelector("h2").textContent = data.name;
-          say("저장했어요.", true);
-        } catch (err) { say("저장하지 못했어요. 글자 수 제한이나 규칙 설정을 확인해 주세요."); }
-        e.target.disabled = false;
+      if (act === "note") {
+        const text = box.querySelector('[data-f="note"]').value.trim();
+        if (!text) return say("제안 내용을 적어 주세요.");
+        btn.disabled = true;
+        try { await api.setNote(id, text); say("보냈어요. 후보자가 편집 화면에 들어가면 보여요.", true); }
+        catch (err) { say("보내지 못했어요. 규칙에 notes가 들어갔는지 확인해 주세요."); }
+        btn.disabled = false;
+      } else if (act === "unnote") {
+        try { await api.deleteNote(id); renderAdmin(); } catch (err) { say("지우지 못했어요."); }
       } else if (act === "up" || act === "down") {
         const j = act === "up" ? idx - 1 : idx + 1;
         if (j < 0 || j >= cands.length) return;
@@ -702,6 +838,8 @@ function adminCands(d, cands, accounts) {
         try {
           await api.deleteCandidate(id);
           if (withAcc) await api.banAccount(id, true);
+          try { await api.deleteImagesOf(id); } catch (e2) { /* 사진이 없으면 무시 */ }
+          try { await api.deleteNote(id); } catch (e2) { /* 제안이 없으면 무시 */ }
           renderAdmin();
         } catch (err) { say("삭제하지 못했어요."); }
       }

@@ -20,18 +20,15 @@ service cloud.firestore {
 
     // 후보 페이지 크기 제한 (ui.js의 LIM과 같은 숫자)
     function validCand(d) {
-      return d.keys().hasOnly(['name','grade','slogan','intro','pledges','links','order'])
-        && d.keys().hasAll(['name','grade','slogan','intro','pledges','links','order'])
+      return d.keys().hasOnly(['name','slogan','theme','blocks','order'])
+        && d.keys().hasAll(['name','slogan','theme','blocks','order'])
         && d.name is string && d.name.size() > 0 && d.name.size() <= 20
-        && d.grade is string && d.grade.size() <= 10
         && d.slogan is string && d.slogan.size() <= 60
-        && d.intro is string && d.intro.size() <= 1500
-        && d.pledges is string && d.pledges.size() <= 700
-        && d.links is string && d.links.size() <= 1700
+        && d.theme is string && d.theme.size() <= 10
+        && d.blocks is string && d.blocks.size() <= 8000
         && d.order is number;
     }
 
-    // 모드 스위치와 투표 상태
     match /config/{doc} {
       allow read: if true;
       allow write: if isAdmin();
@@ -78,6 +75,28 @@ service cloud.firestore {
     //  - 읽기: 투표 모드가 켜졌을 때만 모두에게. 그 전에는 본인과 관리자만
     //  - 만들기: 관리자, 또는 입후보 모드일 때 본인 계정(문서 id = 계정 uid)
     //  - 고치기: 관리자, 또는 입후보 모드일 때 본인(내용 칸만)
+    // 후보 사진: 후보 페이지와 같은 조건으로 보이고, 입후보 모드일 때 본인만 올려요
+    match /images/{id} {
+      allow read: if modeOn('open') || isAdmin()
+        || (request.auth != null && resource.data.owner == request.auth.uid);
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['owner','data'])
+        && request.resource.data.owner == request.auth.uid
+        && request.resource.data.data is string
+        && request.resource.data.data.size() <= 300000
+        && modeOn('registration') && notBanned(request.auth.uid);
+      allow update: if false;
+      allow delete: if isAdmin()
+        || (request.auth != null && resource.data.owner == request.auth.uid);
+    }
+    match /notes/{uid} {
+      allow read: if isAdmin() || isOwner(uid);
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['text'])
+        && request.resource.data.text is string
+        && request.resource.data.text.size() <= 1000;
+      allow delete: if isAdmin();
+    }
     match /candidates/{id} {
       allow read: if modeOn('open') || isAdmin() || isOwner(id);
       allow create: if validCand(request.resource.data)
@@ -88,7 +107,7 @@ service cloud.firestore {
         && (isAdmin()
             || (isOwner(id) && modeOn('registration') && notBanned(id)
                 && request.resource.data.diff(resource.data).affectedKeys()
-                     .hasOnly(['name','grade','slogan','intro','pledges','links'])));
+                     .hasOnly(['name','slogan','theme','blocks'])));
       allow delete: if isAdmin();
     }
   }
