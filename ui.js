@@ -64,10 +64,9 @@ async function route() {
   if (t !== navToken) return;
 
   if (!modes.voting) {
-    main.innerHTML = titleCard() + `<section class="card"><p style="margin:0">${
-      modes.registration
-        ? "지금은 입후보 접수 기간이에요. 투표 기간이 되면 후보 소개와 투표가 열려요."
-        : "지금은 투표 기간이 아니에요."}</p></section>` + foot();
+    // 입후보 모드만 켜져 있으면 첫 화면이 곧 회원가입/로그인 화면
+    if (modes.registration) { viewJoin(true); window.scrollTo(0, 0); return; }
+    main.innerHTML = titleCard() + `<section class="card"><p style="margin:0">지금은 투표 기간이 아니에요.</p></section>` + foot();
     return;
   }
   if (h === "vote" || !cands.length) viewVote(cands);
@@ -289,7 +288,7 @@ function handleLinkButtons(card, e, say) {
 /* ---------- 입후보자 링크 (#join): 회원가입 / 로그인 / 내 페이지 꾸미기 ---------- */
 const loginIdOf = (u) => (u?.email ? u.email.split("@")[0] : "");
 
-async function viewJoin() {
+async function viewJoin(atRoot) {
   let modes;
   try { modes = await api.getModes(); }
   catch (e) { main.innerHTML = `<section class="card"><div class="msg">서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.</div></section>`; return; }
@@ -322,11 +321,11 @@ async function viewJoin() {
         <div><button type="submit" class="primary">로그인</button></div>
       </section>
     </form>
-    <div class="foot"><a href="#">← 처음 화면으로</a></div>`;
+    <div class="foot">${atRoot ? "" : `<a href="#">← 처음 화면으로</a> · `}<a href="#admin">관리자 들어가기</a></div>`;
 
   document.getElementById("clform").addEventListener("submit", async (e) => {
     e.preventDefault();
-    try { await api.loginCandidate(document.getElementById("clid").value, document.getElementById("clpw").value); }
+    try { await api.loginCandidate(document.getElementById("clid").value, document.getElementById("clpw").value); route(); }
     catch (err) { document.getElementById("clmsg").innerHTML = `<div class="msg">로그인하지 못했어요. 아이디와 비밀번호를 확인해 주세요.</div>`; }
   });
 
@@ -531,19 +530,19 @@ function adminStatus(d, cands, accounts) {
   const total = ballots.length;
   const mismatch = total !== voters.length;
   const notVoted = members.filter((n) => !voters.includes(n));
-  const joinUrl = location.href.split("#")[0] + "#join";
+  const joinUrl = location.href.split("#")[0];
 
   adminShell(`
     ${modeCard("registration", "입후보 모드", registration,
-      "켜면 입후보자가 아래 링크로 들어와 회원가입하고, 가입할 때마다 후보 탭이 하나씩 생겨요. 입후보자끼리는 서로의 페이지를 볼 수 없어요.")}
+      "켜면 사이트에 들어온 사람에게 회원가입/로그인 창이 떠요. 가입할 때마다 후보 탭이 하나씩 생기고, 입후보자는 자기 탭만 보고 고칠 수 있어요. 켜면 투표 모드는 자동으로 꺼져요.")}
     <section class="card stack">
       <label class="ql" for="joinurl" style="margin:0">입후보자에게만 보낼 링크</label>
       <input class="line wide" id="joinurl" readonly value="${esc(joinUrl)}">
       <div><button class="plain" id="copyjoin">링크 복사</button> <span class="mute" id="copymsg"></span></div>
-      <p class="mute" style="margin:0">이 링크를 아는 사람은 입후보 모드가 켜져 있는 동안 누구나 가입할 수 있어요. 접수가 끝나면 입후보 모드를 꺼 주세요.</p>
+      <p class="mute" style="margin:0">이 링크를 아는 사람은 입후보 모드가 켜져 있는 동안 누구나 가입할 수 있어요. 입후보자에게만 보내 주세요. 접수가 끝나면 투표 모드를 켜거나 입후보 모드를 꺼 주세요.</p>
     </section>
     ${modeCard("open", "투표 모드", open,
-      "켜면 일반 화면처럼 후보 탭이 모두에게 보이고 조합원이 투표할 수 있어요. 끄면 조합원은 후보 소개도 투표도 볼 수 없어요.")}
+      "켜면 일반 화면처럼 후보 탭이 모두에게 보이고 조합원이 투표할 수 있어요. 켜면 입후보 모드는 자동으로 꺼져요. 끄면 조합원은 후보 소개도 투표도 볼 수 없어요.")}
     <section class="card">
       <p style="margin:0">투표한 사람 <b>${voters.length}</b>명 / 명단 <b>${members.length}</b>명 / 집계된 표 <b>${total}</b>표 / 후보 <b>${cands.length}</b>명 (가입 계정 ${accounts.length}개)</p>
       ${mismatch ? `<div class="warn">투표자 수(${voters.length})와 표 수(${total})가 달라요. 결과를 발표하기 전에 원인을 확인해 주세요.</div>` : ""}
@@ -569,12 +568,15 @@ function adminStatus(d, cands, accounts) {
     const want = b.dataset.v === "1";
     if (want === (key === "open" ? open : registration)) return;
     const name = key === "open" ? "투표 모드" : "입후보 모드";
-    let extra = "";
-    if (key === "open" && want && registration) extra = `<br><span class="mute">입후보 모드도 켜져 있어요. 끄지 않으면 투표 중에도 새 후보가 생기거나 후보 내용이 바뀔 수 있어요.</span>`;
-    if (key === "registration" && want && open) extra = `<br><span class="mute">투표 모드도 켜져 있어요. 투표 중에 새 후보가 생길 수 있어요.</span>`;
+    const otherOn = key === "open" ? registration : open;
+    const otherName = key === "open" ? "입후보 모드" : "투표 모드";
+    const extra = want && otherOn ? `<br><span class="mute">${otherName}는 자동으로 꺼져요.</span>` : "";
     const ok = await confirmDialog(`${name}를 ${want ? "켤까요?" : "끌까요?"}${extra}`, want ? "켜기" : "끄기");
     if (!ok) return;
-    try { await api.setMode(key, want); } catch (e) { /* 아래에서 다시 그림 */ }
+    try {
+      if (want) await api.setMode(key === "open" ? "registration" : "open", false);
+      await api.setMode(key, want);
+    } catch (e) { /* 아래에서 다시 그림 */ }
     renderAdmin();
   })));
   document.getElementById("copyjoin").onclick = async () => {
