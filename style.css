@@ -138,3 +138,4 @@ select.line{max-width:340px;border:1px solid var(--line);border-radius:6px;paddi
 .filebtn:focus-within{outline:2px solid var(--accent);outline-offset:2px}
 .figimg img{width:100%;display:block}
 .figimg.noimg{display:none}
+.ver{text-align:center;color:#9a9a9a;font-size:11px;margin:24px 0 16px}

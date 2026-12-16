@@ -1,5 +1,5 @@
-import * as api from "./data.js";
-import { ELECTION } from "./election.js";
+import * as api from "./data.js?v=1216c";
+import { ELECTION } from "./election.js?v=1216c";
 
 const main = document.getElementById("main");
 
