@@ -111,7 +111,8 @@ export async function getMyCandidate() {
   };
 }
 // 후보자 본인은 내용 칸만 고칠 수 있어요 (입후보 모드일 때만, 규칙이 막음)
-export const updateMyCandidate = (id, content) => updateDoc(doc(db, "candidates", id), content);
+// 문서를 통째로 다시 써요 (예전 버전 칸이 남아 있어도 정리됨). 순서(order)는 그대로여야 해요 (규칙이 막음)
+export const updateMyCandidate = (id, content) => setDoc(doc(db, "candidates", id), content);
 
 // 회원가입: 계정 만들기 + 후보 페이지 만들기 (입후보 모드일 때만 성공)
 function authError(e) {

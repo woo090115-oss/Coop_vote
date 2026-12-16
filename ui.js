@@ -272,15 +272,15 @@ function bindForm(cands) {
 
 /* ---------- 후보 편집 폼 (후보자 본인과 관리자가 같이 씀) ---------- */
 function blockEd(b) {
-  const inp = (k, max, ph, v) => `<input class="line wide" data-k="${k}" maxlength="${max}" placeholder="${esc(ph)}" value="${esc(v)}">`;
-  const ta = (k, max, ph, v) => `<textarea class="line" data-k="${k}" maxlength="${max}" placeholder="${esc(ph)}">${esc(v)}</textarea>`;
+  const inp = (k, _max, ph, v) => `<input class="line wide" data-k="${k}" placeholder="${esc(ph)}" value="${esc(v)}">`;
+  const ta = (k, _max, ph, v) => `<textarea class="line" data-k="${k}" placeholder="${esc(ph)}">${esc(v)}</textarea>`;
   let f = "";
   if (b.t === "h") f = inp("text", LIM.h, "제목 (예: 왜 출마했나요)", b.text);
   else if (b.t === "p") f = ta("text", LIM.p, "하고 싶은 말 (줄바꿈이 그대로 보여요)", b.text);
   else if (b.t === "box") f = ta("text", LIM.p, "눈에 띄게 보여줄 내용", b.text);
   else if (b.t === "q") f = ta("text", LIM.q, "크게 보여줄 한마디", b.text);
   else if (b.t === "list") f = inp("title", LIM.h, "제목 (예: 공약)", b.title) +
-    ta("items", LIM.items * (LIM.item + 1), `한 줄에 하나씩, 최대 ${LIM.items}개 (한 줄 ${LIM.item}자)`, b.items.join("\n"));
+    ta("items", LIM.items * (LIM.item + 1), "한 줄에 하나씩", b.items.join("\n"));
   else if (b.t === "img") f = `<input type="hidden" data-k="id" value="${esc(b.id)}">
     <div class="imgpick">${b.id ? `<img data-img="${esc(b.id)}" alt="">` : `<span class="mute">아직 사진이 없어요</span>`}</div>
     <label class="plain sm filebtn">사진 고르기<input type="file" accept="image/*" data-file hidden></label>
@@ -296,11 +296,11 @@ function formFields(c) {
   const cnt = (f, max) => `<span class="cnt" data-for="${f}">0/${max}</span>`;
   const theme = c.theme in THEMES ? c.theme : "plain";
   return `
-    <label class="fld"><span class="fl">이름 * ${cnt("name", LIM.name)}</span><input class="line wide" data-f="name" maxlength="${LIM.name}" value="${esc(c.name)}" placeholder="탭에 표시될 이름"></label>
-    <label class="fld"><span class="fl">포부 (한 줄, 이름 아래에 보여요) ${cnt("slogan", LIM.slogan)}</span><input class="line wide" data-f="slogan" maxlength="${LIM.slogan}" value="${esc(c.slogan)}"></label>
+    <label class="fld"><span class="fl">이름 *</span><input class="line wide" data-f="name" value="${esc(c.name)}" placeholder="탭에 표시될 이름"></label>
+    <label class="fld"><span class="fl">포부 (한 줄, 이름 아래에 보여요)</span><input class="line wide" data-f="slogan" value="${esc(c.slogan)}"></label>
     <label class="fld"><span class="fl">머리 모양</span><select class="line wide" data-f="theme">${Object.entries(THEMES)
       .map(([k, v]) => `<option value="${k}" ${k === theme ? "selected" : ""}>${v}</option>`).join("")}</select></label>
-    <div class="fld"><span class="fl">내용 블록 (최대 ${LIM.maxBlocks}개) <span class="cnt" data-blkcnt>0/${LIM.blocks}</span></span>
+    <div class="fld"><span class="fl">내용 블록</span>
       <div class="blks">${parseBlocks(c.blocks).map(blockEd).join("")}</div>
       <div class="addrow"><span class="mute" style="font-size:12px;width:100%">+ 블록 추가</span>${Object.entries(BT)
         .map(([k, v]) => `<button type="button" class="plain sm" data-add="${k}">${esc(v.replace(/ \(.*\)/, ""))}</button>`).join("")}</div>
@@ -317,8 +317,6 @@ function collectBlocks(card) {
     if (t === "hr") { out.push({ t }); continue; }
     if (t === "list") {
       const items = v("items").split("\n").map((x) => x.trim()).filter(Boolean);
-      if (items.length > LIM.items) return { error: `공약 카드는 ${LIM.items}줄까지 쓸 수 있어요.` };
-      if (items.some((x) => x.length > LIM.item)) return { error: `공약 카드 한 줄은 ${LIM.item}자까지예요.` };
       if (items.length || v("title")) out.push({ t, title: v("title"), items });
       continue;
     }
@@ -330,10 +328,7 @@ function collectBlocks(card) {
     if (v("text")) out.push({ t, text: v("text") });
   }
   if (out.filter((x) => x.t === "img").length > LIM.maxImgs) return { error: `사진은 ${LIM.maxImgs}장까지 넣을 수 있어요.` };
-  if (out.length > LIM.maxBlocks) return { error: `블록은 ${LIM.maxBlocks}개까지 넣을 수 있어요.` };
-  const blocks = JSON.stringify(out);
-  if (blocks.length > LIM.blocks) return { error: `내용이 너무 길어요 (${blocks.length}/${LIM.blocks}). 글을 조금 줄여 주세요.` };
-  return { blocks };
+  return { blocks: JSON.stringify(out) };
 }
 
 function bindCounters(card) {
@@ -371,7 +366,6 @@ function handleBlockButtons(card, e, say) {
   if (!btn || !card.contains(btn)) return false;
   const list = card.querySelector(".blks");
   if (btn.dataset.add) {
-    if (list.children.length >= LIM.maxBlocks) { say(`블록은 ${LIM.maxBlocks}개까지 넣을 수 있어요.`); return true; }
     if (btn.dataset.add === "img" && list.querySelectorAll('.blk[data-t="img"]').length >= LIM.maxImgs) { say(`사진은 ${LIM.maxImgs}장까지 넣을 수 있어요.`); return true; }
     list.insertAdjacentHTML("beforeend", blockEd({ t: btn.dataset.add, text: "", title: "", items: [], id: "", cap: "" }));
     const last = list.lastElementChild;
@@ -405,7 +399,7 @@ async function viewJoin(atRoot) {
     <form id="sform" class="stack" style="gap:12px" novalidate>
       <section class="card stack">
         <h2 class="plainh" style="font-size:16px">회원가입</h2>
-        <label class="fld"><span class="fl">후보 이름 (탭에 표시돼요)</span><input class="line wide" id="sname" maxlength="${LIM.name}" autocomplete="off"></label>
+        <label class="fld"><span class="fl">후보 이름 (탭에 표시돼요)</span><input class="line wide" id="sname" autocomplete="off"></label>
         <label class="fld"><span class="fl">아이디 (영어 소문자, 숫자, _ - / 3~20자)</span><input class="line wide" id="sid" maxlength="20" autocomplete="username" autocapitalize="off"></label>
         <label class="fld"><span class="fl">비밀번호 (6자 이상)</span><input class="line wide" id="spw" type="password" autocomplete="new-password"></label>
         <label class="fld"><span class="fl">비밀번호 확인</span><input class="line wide" id="spw2" type="password" autocomplete="new-password"></label>
@@ -483,7 +477,7 @@ async function viewMe(modes) {
     }
     main.innerHTML = head(`<p style="margin:12px 0 0">후보 페이지가 지워졌어요. 새로 만들 수 있어요.</p>`) + `
       <form id="nform" class="stack" style="gap:12px"><section class="card stack">
-        <label class="fld"><span class="fl">후보 이름</span><input class="line wide" id="nname" maxlength="${LIM.name}" autocomplete="off"></label>
+        <label class="fld"><span class="fl">후보 이름</span><input class="line wide" id="nname" autocomplete="off"></label>
         <div id="nmsg" role="status"></div><div><button type="submit" class="primary">페이지 만들기</button></div></section></form>`;
     bindExit();
     document.getElementById("nform").addEventListener("submit", async (e) => {
@@ -548,7 +542,7 @@ async function viewMe(modes) {
       blk.querySelector(".imgpick").innerHTML = `<img data-img="${esc(id)}" alt="">`;
       st.textContent = "올렸어요. 저장을 눌러야 페이지에 반영돼요.";
     } catch (err) {
-      st.textContent = err?.message === "too-big" ? "사진이 너무 커요. 다른 사진으로 해 주세요." : "올리지 못했어요. 입후보 접수가 끝났거나 로그인이 풀렸을 수 있어요.";
+      st.textContent = err?.message === "too-big" ? "사진이 너무 커요. 다른 사진으로 해 주세요." : `올리지 못했어요 (${err?.code || err?.message || "알 수 없음"}). Firebase 규칙에 images가 들어갔는지 확인해 주세요.`;
     }
     delete blk.dataset.loading;
     refresh();
@@ -562,13 +556,13 @@ async function viewMe(modes) {
     if (res.error) return say(res.error);
     e.target.disabled = true;
     try {
-      await api.updateMyCandidate(c.id, res.data);
+      await api.updateMyCandidate(c.id, { ...res.data, order: typeof c.order === "number" ? c.order : Date.now() });
       say("저장했어요.", true);
       // 페이지에서 빠진 사진은 지워서 정리
       const keep = parseBlocks(res.data.blocks).filter((b) => b.t === "img").map((b) => b.id);
       api.cleanupMyImages(keep).catch(() => {});
     }
-    catch (err) { say("저장하지 못했어요. 글자 수 제한을 넘었거나, 입후보 접수가 끝났거나, 로그인이 풀렸을 수 있어요."); }
+    catch (err) { say(`저장하지 못했어요 (${err?.code || err?.message || "알 수 없음"}). 입후보 모드가 꺼졌거나, 로그인이 풀렸거나, Firebase 규칙이 최신이 아닐 수 있어요.`); }
     e.target.disabled = false;
   });
 }
@@ -703,10 +697,10 @@ function adminStatus(d, cands, accounts) {
       <p class="mute" style="margin:0">${notVoted.length ? esc(notVoted.join(", ")) : "없음"}</p>
     </section>
     <section class="card stack">
-      <h2 class="plainh" style="font-size:16px">투표 기록 초기화</h2>
-      <p class="mute" style="margin:0">테스트로 넣은 표를 지울 때 써요. 투표한 사람 기록과 표가 모두 지워지고 되돌릴 수 없어요. 투표 모드를 끈 상태에서만 눌러져요.</p>
+      <h2 class="plainh" style="font-size:16px">투표 초기화</h2>
+      <p class="mute" style="margin:0">투표한 사람 기록과 표가 모두 지워져요. 지우면 이미 투표한 이름도 다시 투표할 수 있어요. 되돌릴 수 없어요.</p>
       <div id="rmsg" role="status"></div>
-      <div><button class="plain" id="areset" ${open ? "disabled" : ""}>투표 기록 전부 지우기</button></div>
+      <div><button class="plain" id="areset">투표 기록 전부 지우기</button></div>
     </section>`);
 
   main.querySelectorAll("[data-mode]").forEach((seg) => seg.querySelectorAll("button").forEach((b) => b.addEventListener("click", async () => {
@@ -732,10 +726,10 @@ function adminStatus(d, cands, accounts) {
     catch (e) { document.getElementById("copymsg").textContent = "선택됐어요. 길게 눌러 복사해 주세요."; }
   };
   document.getElementById("areset").onclick = async () => {
-    const ok = await confirmDialog(`투표 기록을 <b>모두</b> 지울까요?<br><span class="mute">투표한 사람 ${voters.length}명, 표 ${total}표가 사라지고 되돌릴 수 없어요.</span>`, "모두 지우기");
+    const ok = await confirmDialog(`투표 기록을 <b>모두</b> 지울까요?<br><span class="mute">투표한 사람 ${voters.length}명, 표 ${total}표가 사라지고 되돌릴 수 없어요. 모든 이름이 다시 투표할 수 있게 돼요.</span>${open ? `<br><span class="mute">투표 모드가 켜져 있어서 지우는 동안 들어온 표가 섞일 수 있어요. 조용할 때 눌러 주세요.</span>` : ""}`, "모두 지우기");
     if (!ok) return;
     try { await api.resetVotes(); renderAdmin(); }
-    catch (e) { document.getElementById("rmsg").innerHTML = `<div class="msg">지우지 못했어요. 규칙에 삭제 권한이 들어갔는지 확인해 주세요.</div>`; }
+    catch (e) { document.getElementById("rmsg").innerHTML = `<div class="msg">지우지 못했어요 (${esc(e?.code || e?.message || "알 수 없음")}). 규칙이 최신인지 확인해 주세요.</div>`; }
   };
 }
 

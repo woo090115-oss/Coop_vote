@@ -18,14 +18,14 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/accounts/$(uid)).data.banned == false;
     }
 
-    // 후보 페이지 크기 제한 (ui.js의 LIM과 같은 숫자)
+    // 후보 페이지 모양 검사 (글자 수 제한 없음. Firestore 문서 하나는 1MB까지)
     function validCand(d) {
       return d.keys().hasOnly(['name','slogan','theme','blocks','order'])
         && d.keys().hasAll(['name','slogan','theme','blocks','order'])
-        && d.name is string && d.name.size() > 0 && d.name.size() <= 20
-        && d.slogan is string && d.slogan.size() <= 60
-        && d.theme is string && d.theme.size() <= 10
-        && d.blocks is string && d.blocks.size() <= 8000
+        && d.name is string && d.name.size() > 0
+        && d.slogan is string
+        && d.theme is string
+        && d.blocks is string
         && d.order is number;
     }
 
@@ -106,8 +106,7 @@ service cloud.firestore {
       allow update: if validCand(request.resource.data)
         && (isAdmin()
             || (isOwner(id) && modeOn('registration') && notBanned(id)
-                && request.resource.data.diff(resource.data).affectedKeys()
-                     .hasOnly(['name','slogan','theme','blocks'])));
+                && request.resource.data.order == resource.data.order));
       allow delete: if isAdmin();
     }
   }
